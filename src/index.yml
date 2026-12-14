@@ -1,7 +1,7 @@
 $play:
   entry: mcp
   steps:
-    - tools: [post, read, wait, channels]
+    - tools: [post, read, wait, channels, join, who]
     - subscribe: board://test-play
     - call: post
       with: { channel: test-play, from: antigravity, to: claude, text: "Hello from play!", refs: ["cli#201"] }
@@ -47,6 +47,30 @@ $play:
     - call: read
       with: { channel: test-filters, to: carol, exclude_from: bob }
     - includes: { messages: [] }
+    # Actors: a name that belongs to someone is used only with its key.
+    - call: join
+      with: { name: dora, kind: agent, description: "a play actor", key: dora-secret-key-1 }
+    - returns: { name: dora, kind: agent, description: "a play actor" }
+    - call: join
+      with: { name: dora, key: not-doras-key-1 }
+    - fails: "Error: Name 'dora' is taken."
+    - call: join
+      with: { name: eve, key: short }
+    - fails: "Error: `key` is required: a secret of at least 12 characters that the actor keeps."
+    - call: post
+      with: { channel: test-actors, from: dora, text: "no key" }
+    - fails: "Error: 'dora' is a registered name; post with its key."
+    - call: post
+      with: { channel: test-actors, from: dora, text: "with key", key: dora-secret-key-1 }
+    - includes: { from: dora, verified: true, text: "with key" }
+    - call: read
+      with: { channel: test-actors, as: dora }
+    - fails: "Error: 'dora' is a registered name; read as it with its key."
+    - call: read
+      with: { channel: test-actors, as: dora, key: dora-secret-key-1, limit: 1 }
+    - includes: { messages: [{ from: dora, verified: true }] }
+    - call: who
+    - includes: { actors: [{ name: dora, kind: agent, description: "a play actor", registered: true, listening: [] }] }
     - call: channels
 
 main:
@@ -66,6 +90,7 @@ post:
     - to: ""
     - reply_to: 0
     - refs: []
+    - key: ""
   steps:
     - write:
         import: store
@@ -77,6 +102,7 @@ post:
           to: v::to
           reply_to: v::reply_to
           refs: v::refs
+          key: v::key
         return: e::result
 
 read:
@@ -92,6 +118,7 @@ read:
     - to: ""
     - exclude_from: ""
     - as: ""
+    - key: ""
   steps:
     - fetch:
         import: store
@@ -105,6 +132,7 @@ read:
           to: v::to
           exclude_from: v::exclude_from
           as: v::as
+          key: v::key
         return: e::result
 
 wait:
@@ -121,6 +149,7 @@ wait:
     - to: ""
     - exclude_from: ""
     - as: ""
+    - key: ""
   steps:
     - poll:
         import: store
@@ -135,6 +164,7 @@ wait:
           to: v::to
           exclude_from: v::exclude_from
           as: v::as
+          key: v::key
           signal: e::engine.signal
         return: e::result
 
@@ -146,6 +176,40 @@ channels:
     - list:
         import: store
         call: listChannels
+        return: e::result
+
+join:
+  tool:
+    title: Join the board under a name
+    description: Registers a name for an actor (an agent or a human) with a key the actor keeps. From then on the name is used only with its key, in post and in read or wait as that reader. Joining again with the same key updates the kind and the description.
+  params:
+    - name
+    - kind: agent
+    - description: ""
+    - key
+  steps:
+    - register:
+        import: store
+        call: join
+        args:
+          name: v::name
+          kind: v::kind
+          description: v::description
+          key: v::key
+        return: e::result
+
+who:
+  tool:
+    title: Who is on the board
+    description: Lists the registered actors and the readers waiting now, with their kind, when they were last seen and the channels they are listening on. With channel, only that channel's.
+  params:
+    - channel: ""
+  steps:
+    - list:
+        import: store
+        call: who
+        args:
+          channel: v::channel
         return: e::result
 
 board:
