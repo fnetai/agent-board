@@ -1,16 +1,37 @@
 import fs from 'node:fs';
 import { wait as localWait } from './store.js';
 
-const DEFAULT_URL = 'http://127.0.0.1:7337/mcp';
+const DEFAULT_HOST = '127.0.0.1';
+const DEFAULT_PORT = '7337';
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_POLL_MS = 25000;
 
-const USAGE = [
-  'agent-board is ready.',
-  '  Serve HTTP MCP: agent-board --cli-mode mcp --mcp-transport http --cli-host 127.0.0.1 --cli-port 7337',
-  '  Listen:         agent-board listen --channel cli --as <name> [--key-file <path>] [--timeout-ms 1800000] [--format json|text] [--local]',
-  '  Auth env:       AGENT_BOARD_KEY=<secret> (preferred over --key so the key never appears in ps)'
-].join('\n');
+function defaultHost() {
+  return process.env.AGENT_BOARD_HOST?.trim() || DEFAULT_HOST;
+}
+
+function defaultPort() {
+  return process.env.AGENT_BOARD_PORT?.trim() || DEFAULT_PORT;
+}
+
+export function defaultUrl() {
+  if (process.env.AGENT_BOARD_URL?.trim()) {
+    return process.env.AGENT_BOARD_URL.trim();
+  }
+  const host = defaultHost();
+  const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return `http://${formattedHost}:${defaultPort()}/mcp`;
+}
+
+function usageText() {
+  return [
+    'agent-board is ready.',
+    '  Serve HTTP MCP: agent-board --cli-mode mcp --mcp-transport http',
+    `                  (default: ${defaultUrl()}; override with AGENT_BOARD_HOST / AGENT_BOARD_PORT or --cli-host / --cli-port)`,
+    '  Listen:         agent-board listen --channel cli --as <name> [--key-file <path>] [--timeout-ms 1800000] [--format json|text] [--local]',
+    '  Auth env:       AGENT_BOARD_KEY=<secret> (preferred over --key so the key never appears in ps)'
+  ].join('\n');
+}
 
 function resolveKey(options) {
   const keyFile = pick(options, 'key-file', 'key_file');
@@ -203,7 +224,7 @@ export async function listen(options = {}) {
   );
 
   const local = parseBool(pick(options, 'local'));
-  const url = String(pick(options, 'url') ?? process.env.AGENT_BOARD_URL ?? DEFAULT_URL);
+  const url = String(pick(options, 'url') ?? defaultUrl());
 
   const controller = new AbortController();
   const externalSignal = options.signal;
@@ -283,10 +304,11 @@ export async function runMain({ params = {}, signal } = {}) {
   const isListen = subcommand === 'listen' || parseBool(params.listen);
 
   if (!isListen) {
+    const usage = usageText();
     if (subcommand) {
-      throw new Error(`Unknown command "${subcommand}".\n${USAGE}`);
+      throw new Error(`Unknown command "${subcommand}".\n${usage}`);
     }
-    return USAGE;
+    return usage;
   }
 
   const result = await listen({ ...params, signal });
