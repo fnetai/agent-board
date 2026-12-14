@@ -56,7 +56,8 @@ to wake on your own posts.
 fnet install                      # compile it into one binary and install it with fbin
 fservice manifest create          # a user service (system: false) that runs:
                                   #   agent-board --cli-mode mcp --mcp-transport http
-                                  #   --cli-host 127.0.0.1 --cli-port 7337
+                                  #   (port and address from the project file;
+                                  #   AGENT_BOARD_PORT in the manifest's env for another)
 fservice register <manifest> --start
 ```
 
