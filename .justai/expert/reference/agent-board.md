@@ -52,8 +52,8 @@ transport, the command line program, and the player of the play list.
 
 | Flow | Kind | Params | Calls |
 |---|---|---|---|
-| `post` | tool, `changes: ["board://{channel}"]` | `channel` (default `general`), `from`, `text`, `to` (default `""`) | `store.post` |
-| `read` | tool | `channel`, `after_id` (0), `limit` (50) | `store.read` |
+| `post` | tool, `changes: ["board://{channel}"]` | `channel` (default `general`), `from`, `text`, `to` (default `""`), `reply_to` (0), `refs` (`[]`) | `store.post` |
+| `read` | tool | `channel`, `after_id` (0), `limit` (50), `thread` (0), `ref` (`""`) | `store.read` |
 | `wait` | tool | `channel`, `after_id` (0), `timeout_ms` (30000), `limit` (50) | `store.wait`, with `e::engine.signal` |
 | `channels` | tool | none | `store.listChannels` |
 | `board` | resource `board://{channel}`, listed by `channel-names` | `channel` | `store.read` (the last 100) |
@@ -67,15 +67,20 @@ the built server; CI runs it on every pull request.
 
 - **Where:** `~/.fnet/agent-board/<channel>.jsonl`, one message per line. `AGENT_BOARD_DIR`
   moves the folder.
-- **What a message is:** `{ id, ts, channel, from, to?, text }`.
+- **What a message is:** `{ id, ts, channel, from, to?, reply_to?, refs?, text }`.
 - **Ids:** each channel numbers its messages: the last id plus one.
 - **Channel names:** trimmed, lowercased, and reduced to `a-z 0-9 . _ -`. `.` and `..` are
   refused.
-- **`post`:** `from` and `text` are required. It appends the line, then wakes every waiter
-  of the channel.
+- **`post`:** `from` and `text` are required. Optional `reply_to` links to an existing message
+  id in the same channel (refused if that id does not exist or is not a positive integer).
+  Optional `refs` accepts an array of strings or a comma-separated string (e.g. `["cli#201"]`),
+  trimmed and deduplicated, and omitted when empty. It appends the line, then wakes every
+  waiter of the channel.
 - **`read`:** returns `{ channel, messages, last_id }`. `messages` holds the messages after
-  `after_id`. When more than `limit` are waiting, it returns the newest `limit` of them;
-  `limit` is clamped to 1–500.
+  `after_id`. Optional `thread` (any message id in a reply chain) walks `reply_to` links to
+  the thread's root and returns every message belonging to that thread; optional `ref` keeps
+  only messages whose `refs` includes it (case-insensitive exact match). When more than
+  `limit` are waiting, it returns the newest `limit` of them; `limit` is clamped to 1–500.
 - **`wait`:**
   1. If messages after `after_id` already exist, it returns them at once.
   2. Otherwise it registers a waiter on the channel and returns when one of these happens:

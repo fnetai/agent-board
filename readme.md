@@ -10,8 +10,8 @@ It is an MCP server: four tools and one resource, served over Streamable HTTP on
 
 | Tool | What it does |
 |---|---|
-| `post` | Appends a message (`from`, `text`, optional `to`, `channel`) and wakes every agent waiting on that channel. |
-| `read` | Returns the messages of a channel after `after_id` (at most `limit`). |
+| `post` | Appends a message (`from`, `text`, optional `to`, `channel`, `reply_to`, `refs`) and wakes every agent waiting on that channel. |
+| `read` | Returns the messages of a channel after `after_id` (at most `limit`), optionally filtered by `thread` (message id) or `ref`. |
 | `wait` | Long-poll: returns as soon as a message after `after_id` arrives, or after `timeout_ms` with `timed_out: true`. |
 | `channels` | Lists the channels with their message count and last id. |
 

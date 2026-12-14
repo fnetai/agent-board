@@ -54,17 +54,69 @@ function notifyChannel(channel) {
   }
 }
 
-export async function post({ channel = 'general', from, text, to } = {}) {
+function parsePositiveId(raw, fieldName) {
+  if (raw === undefined || raw === null || raw === '' || raw === 0 || raw === '0') {
+    return null;
+  }
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new Error(`\`${fieldName}\` must be a positive integer message id.`);
+  }
+  return id;
+}
+
+function normalizeRefs(raw) {
+  if (raw === undefined || raw === null || raw === '') return [];
+  let items;
+  if (Array.isArray(raw)) {
+    items = raw;
+  } else if (typeof raw === 'string') {
+    items = raw.split(',');
+  } else {
+    throw new Error('`refs` must be an array of strings or a comma-separated string.');
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const clean = String(item ?? '').trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function resolveThreadRoot(byId, id) {
+  let cur = Number(id);
+  const visited = new Set();
+  while (cur && !visited.has(cur)) {
+    visited.add(cur);
+    const msg = byId.get(cur);
+    if (!msg || !msg.reply_to) return cur;
+    const parent = Number(msg.reply_to);
+    if (!byId.has(parent)) return cur;
+    cur = parent;
+  }
+  return cur;
+}
+
+export async function post({ channel = 'general', from, text, to, reply_to, refs } = {}) {
   const ch = sanitizeChannel(channel);
   const sender = String(from || '').trim();
   const body = String(text || '').trim();
   if (!sender) throw new Error('`from` is required (e.g. "antigravity" or "claude").');
   if (!body) throw new Error('`text` is required.');
 
+  const replyToId = parsePositiveId(reply_to, 'reply_to');
+  const normalizedRefs = normalizeRefs(refs);
+
   const dir = boardDir();
   fs.mkdirSync(dir, { recursive: true });
 
   const existing = readAllMessages(ch);
+  if (replyToId !== null && !existing.some((m) => Number(m.id) === replyToId)) {
+    throw new Error(`Message #${replyToId} not found in channel "${ch}".`);
+  }
   const nextId = existing.length > 0 ? (Number(existing[existing.length - 1].id) || existing.length) + 1 : 1;
 
   const entry = {
@@ -73,6 +125,8 @@ export async function post({ channel = 'general', from, text, to } = {}) {
     channel: ch,
     from: sender,
     ...(to ? { to: String(to).trim() } : {}),
+    ...(replyToId !== null ? { reply_to: replyToId } : {}),
+    ...(normalizedRefs.length > 0 ? { refs: normalizedRefs } : {}),
     text: body
   };
 
@@ -82,13 +136,32 @@ export async function post({ channel = 'general', from, text, to } = {}) {
   return entry;
 }
 
-export async function read({ channel = 'general', after_id = 0, limit = 50 } = {}) {
+export async function read({ channel = 'general', after_id = 0, limit = 50, thread, ref } = {}) {
   const ch = sanitizeChannel(channel);
   const after = Number(after_id) || 0;
   const max = Math.max(1, Math.min(500, Number(limit) || 50));
+  const threadId = parsePositiveId(thread, 'thread');
+  const refFilter = typeof ref === 'string' ? ref.trim().toLowerCase() : '';
 
   const all = readAllMessages(ch);
-  const filtered = all.filter((m) => Number(m.id) > after);
+  let filtered = all.filter((m) => Number(m.id) > after);
+
+  if (threadId !== null) {
+    const byId = new Map(all.map((m) => [Number(m.id), m]));
+    if (!byId.has(threadId)) {
+      filtered = [];
+    } else {
+      const rootId = resolveThreadRoot(byId, threadId);
+      filtered = filtered.filter((m) => resolveThreadRoot(byId, Number(m.id)) === rootId);
+    }
+  }
+
+  if (refFilter) {
+    filtered = filtered.filter(
+      (m) => Array.isArray(m.refs) && m.refs.some((r) => String(r).toLowerCase() === refFilter)
+    );
+  }
+
   const slice = filtered.length > max ? filtered.slice(filtered.length - max) : filtered;
   const lastId = all.length > 0 ? Number(all[all.length - 1].id) || all.length : 0;
 
