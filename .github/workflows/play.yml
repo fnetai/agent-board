@@ -15,8 +15,6 @@ permissions:
 jobs:
   play:
     runs-on: ubuntu-latest
-    env:
-      AGENT_BOARD_DIR: ${{ runner.temp }}/agent-board
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -28,3 +26,5 @@ jobs:
       - run: npm install --global @fnet/cli
       - run: fnet build
       - run: fnet play
+        env:
+          AGENT_BOARD_DIR: ${{ runner.temp }}/agent-board
