@@ -89,6 +89,7 @@ main:
     - limit: 50
     - timeout_ms: 1800000
     - poll_ms: 25000
+    - max_down_ms: 60000
     - url: ""
     - local: false
     - format: json
