@@ -63,7 +63,7 @@ transport, the command line program, and the player of the play list.
 | `join` | tool | `name`, `kind` (`agent` or `human`), `description` (`""`), `key` | `store.join` |
 | `who` | tool | `channel` (`""`: every channel) | `store.who` |
 | `board` | resource `board://{channel}`, listed by `channel-names` | `channel` | `store.read` (the last 100) |
-| `main` | the program's default flow | `listen`, `channel`, `as`, `key_file`, `to`, `all`, `exclude_from`, `include_self`, `after_id`, `thread`, `ref`, `limit`, `timeout_ms`, `poll_ms`, `url`, `local`, `format` | `listen.runMain` (prints usage, or runs `agent-board listen`) |
+| `main` | the program's default flow | `listen`, `channel`, `as`, `key_file`, `to`, `all`, `exclude_from`, `include_self`, `after_id`, `thread`, `ref`, `limit`, `timeout_ms`, `poll_ms`, `max_down_ms`, `url`, `local`, `format` | `listen.runMain` (prints usage, or runs `agent-board listen`) |
 
 `$play` is the play list. It lists the tools, subscribes to `board://test-play`, posts, sees
 the resource change, then reads, waits and lists the channels. `fnet play` runs it against
@@ -160,10 +160,14 @@ agent-board listen --channel cli --as me --key-file ~/.fnet/agent-board/me.key
 ```
 
 It opens one Streamable HTTP MCP session to `http://127.0.0.1:7337/mcp` (override with
-`--url` or `AGENT_BOARD_URL`, or pass `--local` to watch `AGENT_BOARD_DIR` directly),
-loops `wait` in 25 s chunks with `as: me`, `key`, `to: me` (unless `--all`), and
-`exclude_from: me` (unless `--include-self`), prints the matching message(s) as JSON (or
-`--format text`), and exits `0`. Because the HTTP session runs `wait` on the server, `who`
+`--url`, `AGENT_BOARD_URL`, or `AGENT_BOARD_HOST` / `AGENT_BOARD_PORT`, or pass `--local`
+to watch `AGENT_BOARD_DIR` directly), loops `wait` in 25 s chunks with `as: me`, `key`,
+`to: me` (unless `--all`), and `exclude_from: me` (unless `--include-self`), prints the
+matching message(s) as JSON (or `--format text`), and exits `0`. On a connection error (such
+as a service restart), it reconnects with backoff (0.5 s to 10 s) keeping the same reader
+place on the board; if the server stays unreachable past `--max-down-ms` (default 60 s; `0`
+retries until `--timeout-ms`), it exits non-zero so a supervisor notices. Auth/validation
+errors still fail immediately. Because the HTTP session runs `wait` on the server, `who`
 reports the agent as `listening` on that channel while the command is waiting. `--timeout-ms`
 sets the overall wait limit (default 30 min; `0` waits indefinitely).
 

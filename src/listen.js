@@ -5,6 +5,24 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = '7337';
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_POLL_MS = 25000;
+const DEFAULT_MAX_DOWN_MS = 60000;
+const INITIAL_BACKOFF_MS = 500;
+const MAX_BACKOFF_MS = 10000;
+
+function sleep(ms, signal) {
+  if (signal?.aborted || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
 
 function defaultHost() {
   return process.env.AGENT_BOARD_HOST?.trim() || DEFAULT_HOST;
@@ -119,7 +137,9 @@ class McpHttpClient {
       });
     } catch (err) {
       if (err?.name === 'AbortError' || signal?.aborted) throw err;
-      throw new Error(`Cannot reach agent-board at ${this.url}: ${err.message}. Start the server or pass --local.`);
+      const wrapped = new Error(`Cannot reach agent-board at ${this.url}: ${err.message}. Start the server or pass --local.`);
+      wrapped.transient = true;
+      throw wrapped;
     }
 
     const sid = res.headers.get('mcp-session-id');
@@ -128,12 +148,26 @@ class McpHttpClient {
     if (res.status === 404 && this.sessionId) {
       const err = new Error('MCP session expired');
       err.sessionExpired = true;
+      err.transient = true;
       throw err;
     }
 
-    const text = await res.text();
+    let text;
+    try {
+      text = await res.text();
+    } catch (err) {
+      if (err?.name === 'AbortError' || signal?.aborted) throw err;
+      const wrapped = new Error(`Connection closed while reading from ${this.url}: ${err.message}`);
+      wrapped.transient = true;
+      throw wrapped;
+    }
+
     if (!res.ok) {
-      throw new Error(`agent-board HTTP ${res.status}: ${text.trim() || res.statusText}`);
+      const err = new Error(`agent-board HTTP ${res.status}: ${text.trim() || res.statusText}`);
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        err.transient = true;
+      }
+      throw err;
     }
     if (!text.trim()) return null;
 
@@ -152,7 +186,13 @@ class McpHttpClient {
       return last;
     }
 
-    return JSON.parse(text);
+    try {
+      return JSON.parse(text);
+    } catch (err) {
+      const wrapped = new Error(`Malformed response from ${this.url}: ${err.message}`);
+      wrapped.transient = true;
+      throw wrapped;
+    }
   }
 
   async connect(signal) {
@@ -222,6 +262,11 @@ export async function listen(options = {}) {
     50,
     Math.min(300000, Number(pick(options, 'poll-ms', 'poll_ms') ?? DEFAULT_POLL_MS) || DEFAULT_POLL_MS)
   );
+  const rawMaxDown = pick(options, 'max-down-ms', 'max_down_ms');
+  const maxDownMs = rawMaxDown !== undefined ? Number(rawMaxDown) : DEFAULT_MAX_DOWN_MS;
+  if (!Number.isFinite(maxDownMs) || maxDownMs < 0) {
+    throw new Error('`max_down_ms` must be a non-negative number of milliseconds (0 = retry until timeout_ms).');
+  }
 
   const local = parseBool(pick(options, 'local'));
   const url = String(pick(options, 'url') ?? defaultUrl());
@@ -237,11 +282,10 @@ export async function listen(options = {}) {
   const deadline = totalTimeoutMs === 0 ? Infinity : Date.now() + totalTimeoutMs;
 
   try {
-    let client = null;
-    if (!local) {
-      client = new McpHttpClient(url);
-      await client.connect(controller.signal);
-    }
+    const client = local ? null : new McpHttpClient(url);
+    let connected = false;
+    let downSince = null;
+    let backoffMs = INITIAL_BACKOFF_MS;
 
     let firstPoll = true;
     let lastResult = { channel, messages: [], last_id: 0, timed_out: true };
@@ -265,15 +309,42 @@ export async function listen(options = {}) {
           ? { after_id: initialAfter }
           : (!reader && initialAfter !== undefined && Number.isFinite(initialAfter) ? { after_id: initialAfter } : {}))
       };
-      firstPoll = false;
 
       try {
+        if (!local && !connected) {
+          await client.connect(controller.signal);
+          connected = true;
+        }
         lastResult = local
           ? await localWait({ ...waitArgs, signal: controller.signal })
           : await client.callWait(waitArgs, controller.signal);
+        firstPoll = false;
+        downSince = null;
+        backoffMs = INITIAL_BACKOFF_MS;
       } catch (err) {
         if (controller.signal.aborted || err?.name === 'AbortError') {
           return { ...lastResult, timed_out: true, aborted: true };
+        }
+        if (!local && err?.transient) {
+          connected = false;
+          if (err.sessionExpired && downSince === null) {
+            // Server is up with a fresh session; reconnect immediately without sleeping.
+            downSince = Date.now();
+            continue;
+          }
+          const now = Date.now();
+          if (downSince === null) downSince = now;
+          const elapsedDown = now - downSince;
+          if (maxDownMs > 0 && elapsedDown >= maxDownMs) {
+            throw err;
+          }
+          const untilDeadline = deadline === Infinity ? Infinity : deadline - now;
+          if (untilDeadline <= 0) break;
+          const untilMaxDown = maxDownMs > 0 ? Math.max(50, maxDownMs - elapsedDown) : Infinity;
+          const delayMs = Math.min(backoffMs, untilDeadline, untilMaxDown);
+          await sleep(delayMs, controller.signal);
+          backoffMs = Math.min(MAX_BACKOFF_MS, backoffMs * 2);
+          continue;
         }
         throw err;
       }
