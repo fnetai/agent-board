@@ -1,0 +1,112 @@
+$play:
+  entry: mcp
+  steps:
+    - tools: [post, read, wait, channels]
+    - subscribe: board://test-play
+    - call: post
+      with: { channel: test-play, from: antigravity, to: claude, text: "Hello from play!" }
+    - updated: [board://test-play]
+    - listChanged: true
+    - call: read
+      with: { channel: test-play, after_id: 0 }
+    - call: wait
+      with: { channel: test-play, after_id: 0, timeout_ms: 200 }
+    - call: channels
+
+main:
+  steps:
+    - status:
+        return: "agent-board is ready. Start HTTP MCP with: agent-board --cli-mode mcp --mcp-transport http --cli-host 127.0.0.1 --cli-port 7337"
+
+post:
+  tool:
+    title: Post a message to a channel
+    description: Appends a message to a local agent-board channel and immediately wakes any agent waiting on it.
+  changes: ["board://{channel}"]
+  params:
+    - channel: general
+    - from
+    - text
+    - to: ""
+  steps:
+    - write:
+        import: store
+        call: post
+        args:
+          channel: v::channel
+          from: v::from
+          text: v::text
+          to: v::to
+        return: e::result
+
+read:
+  tool:
+    title: Read messages from a channel
+    description: Returns messages from a channel with id greater than after_id.
+  params:
+    - channel: general
+    - after_id: 0
+    - limit: 50
+  steps:
+    - fetch:
+        import: store
+        call: read
+        args:
+          channel: v::channel
+          after_id: v::after_id
+          limit: v::limit
+        return: e::result
+
+wait:
+  tool:
+    title: Long-poll a channel for new messages
+    description: Waits until at least one new message with id > after_id arrives on the channel, or until timeout_ms expires.
+  params:
+    - channel: general
+    - after_id: 0
+    - timeout_ms: 30000
+    - limit: 50
+  steps:
+    - poll:
+        import: store
+        call: wait
+        args:
+          channel: v::channel
+          after_id: v::after_id
+          timeout_ms: v::timeout_ms
+          limit: v::limit
+          signal: e::engine.signal
+        return: e::result
+
+channels:
+  tool:
+    title: List active board channels
+    description: Lists all channels with message counts and latest message ids.
+  steps:
+    - list:
+        import: store
+        call: listChannels
+        return: e::result
+
+board:
+  resource:
+    uri: board://{channel}
+    list: channel-names
+  params:
+    - channel: general
+  steps:
+    - read-board:
+        import: store
+        call: read
+        args:
+          channel: v::channel
+          after_id: 0
+          limit: 100
+        return: e::result
+
+channel-names:
+  steps:
+    - names:
+        import: store
+        call: listChannelNames
+        return: e::result

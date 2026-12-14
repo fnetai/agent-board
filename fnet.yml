@@ -1,0 +1,20 @@
+name: agent-board
+title: Agent Board
+description: Local real-time MCP message board with long-poll wait for agent-to-agent coordination.
+
+features:
+  s::runtime.type: bun
+  s::app.enabled: false
+  s::cli.bin: agent-board
+
+commands:
+  serve:
+    description: Start agent-board MCP server over Streamable HTTP on localhost:7337
+    usage: frun serve
+    steps:
+      - fnet cli --cli-mode mcp --mcp-transport http --cli-host 127.0.0.1 --cli-port 7337
+  play:
+    description: Play the built-in MCP verification suite
+    usage: frun play
+    steps:
+      - fnet play
