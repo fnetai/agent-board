@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash, timingSafeEqual } from 'node:crypto';
 
 // Shared in-process waiters keyed by sanitized channel name.
 // Because `post` and `wait` import this module inside the same Streamable HTTP MCP server,
@@ -100,12 +101,132 @@ function resolveThreadRoot(byId, id) {
   return cur;
 }
 
-export async function post({ channel = 'general', from, text, to, reply_to, refs } = {}) {
+// Actors: the names that belong to someone. { "<name>": { kind, description, key, joined, last_seen } },
+// where key is the sha256 of the actor's own key; the key itself is never kept.
+function actorsFile() {
+  return path.join(boardDir(), 'actors.json');
+}
+
+function loadActors() {
+  try {
+    return JSON.parse(fs.readFileSync(actorsFile(), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function saveActors(actors) {
+  fs.mkdirSync(boardDir(), { recursive: true });
+  const tmp = `${actorsFile()}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(actors, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, actorsFile());
+}
+
+function hashKey(key) {
+  return createHash('sha256').update(String(key)).digest('hex');
+}
+
+function keyMatches(actor, key) {
+  if (!key) return false;
+  const given = Buffer.from(hashKey(key), 'hex');
+  const kept = Buffer.from(String(actor.key || ''), 'hex');
+  return given.length === kept.length && timingSafeEqual(given, kept);
+}
+
+// The registered actor a name stands for, or null when the name belongs to nobody.
+function actorOf(name) {
+  let clean;
+  try {
+    clean = sanitizeName(name, 'name');
+  } catch {
+    return null;
+  }
+  const actor = loadActors()[clean];
+  return actor ? { name: clean, actor } : null;
+}
+
+// A registered name is used only with its key; the actor is then seen now.
+function vouch(name, key, what) {
+  const found = actorOf(name);
+  if (!found) return false;
+  if (!keyMatches(found.actor, key)) {
+    throw new Error(`'${found.name}' is a registered name; ${what} with its key.`);
+  }
+  const actors = loadActors();
+  actors[found.name].last_seen = new Date().toISOString();
+  saveActors(actors);
+  return true;
+}
+
+// Who is waiting on which channel now, by reader name: Map<channel, Map<name, count>>.
+const listening = new Map();
+
+function listen(channel, name, delta) {
+  if (!listening.has(channel)) listening.set(channel, new Map());
+  const names = listening.get(channel);
+  const count = (names.get(name) || 0) + delta;
+  if (count > 0) names.set(name, count);
+  else names.delete(name);
+  if (names.size === 0) listening.delete(channel);
+}
+
+export async function join({ name, kind = 'agent', description = '', key } = {}) {
+  const clean = sanitizeName(name, 'name');
+  const role = String(kind || 'agent').trim().toLowerCase();
+  if (!['agent', 'human'].includes(role)) throw new Error('`kind` is agent or human.');
+  if (!key || String(key).length < 12) {
+    throw new Error('`key` is required: a secret of at least 12 characters that the actor keeps.');
+  }
+
+  const actors = loadActors();
+  const now = new Date().toISOString();
+  const existing = actors[clean];
+  if (existing && !keyMatches(existing, key)) {
+    throw new Error(`Name '${clean}' is taken.`);
+  }
+  actors[clean] = {
+    kind: role,
+    description: String(description || '').trim(),
+    key: existing ? existing.key : hashKey(key),
+    joined: existing ? existing.joined : now,
+    last_seen: now
+  };
+  saveActors(actors);
+  return { name: clean, kind: role, description: actors[clean].description };
+}
+
+export async function who({ channel } = {}) {
+  const only = channel ? sanitizeChannel(channel) : null;
+  const actors = loadActors();
+  const names = new Set(Object.keys(actors));
+  for (const [ch, readers] of listening) {
+    if (!only || ch === only) for (const name of readers.keys()) names.add(name);
+  }
+  const list = [...names].sort().map((name) => {
+    const actor = actors[name];
+    const channels = [...listening]
+      .filter(([ch, readers]) => readers.has(name) && (!only || ch === only))
+      .map(([ch]) => ch)
+      .sort();
+    return {
+      name,
+      kind: actor ? actor.kind : null,
+      description: actor ? actor.description : '',
+      registered: !!actor,
+      last_seen: actor ? actor.last_seen : null,
+      listening: channels
+    };
+  });
+  return { actors: only ? list.filter((a) => a.registered || a.listening.length > 0) : list };
+}
+
+export async function post({ channel = 'general', from, text, to, reply_to, refs, key } = {}) {
   const ch = sanitizeChannel(channel);
   const sender = String(from || '').trim();
   const body = String(text || '').trim();
   if (!sender) throw new Error('`from` is required (e.g. "antigravity" or "claude").');
   if (!body) throw new Error('`text` is required.');
+  const verified = vouch(sender, key, 'post');
 
   const replyToId = parsePositiveId(reply_to, 'reply_to');
   const normalizedRefs = normalizeRefs(refs);
@@ -127,6 +248,7 @@ export async function post({ channel = 'general', from, text, to, reply_to, refs
     ...(to ? { to: String(to).trim() } : {}),
     ...(replyToId !== null ? { reply_to: replyToId } : {}),
     ...(normalizedRefs.length > 0 ? { refs: normalizedRefs } : {}),
+    ...(verified ? { verified: true } : {}),
     text: body
   };
 
@@ -171,9 +293,10 @@ function saveCursor(reader, channel, id) {
 }
 
 // The options of read and wait, made once: which messages a reader wants to see.
-function selection({ channel = 'general', after_id = 0, limit = 50, thread, ref, to, exclude_from, as } = {}) {
+function selection({ channel = 'general', after_id = 0, limit = 50, thread, ref, to, exclude_from, as, key } = {}) {
   const ch = sanitizeChannel(channel);
   const reader = as ? sanitizeName(as, 'reader (as)') : null;
+  if (reader) vouch(reader, key, 'read as it');
   const given = Number(after_id) || 0;
   return {
     ch,
@@ -266,6 +389,7 @@ export async function wait({ timeout_ms = 30000, signal, ...options } = {}) {
         set.delete(wake);
         if (set.size === 0) waiters.delete(ch);
       }
+      if (sel.reader) listen(ch, sel.reader, -1);
       if (watcher) {
         try { watcher.close(); } catch {}
       }
@@ -280,6 +404,7 @@ export async function wait({ timeout_ms = 30000, signal, ...options } = {}) {
 
     if (!waiters.has(ch)) waiters.set(ch, new Set());
     waiters.get(ch).add(wake);
+    if (sel.reader) listen(ch, sel.reader, +1);
 
     // Also watch the board directory in case a separate process appends to the channel file.
     try {
