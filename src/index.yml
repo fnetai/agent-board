@@ -24,6 +24,29 @@ $play:
       with: { channel: test-play, ref: "agent-board#1" }
     - call: wait
       with: { channel: test-play, after_id: 0, timeout_ms: 200 }
+    # Filters and a reader's place. The list is played twice on one board (once per protocol),
+    # so the steps say what holds in both: the reader goes on from where the first play left it.
+    - call: post
+      with: { channel: test-filters, from: alice, to: bob, text: "for bob" }
+    - call: post
+      with: { channel: test-filters, from: bob, text: "for all" }
+    - call: post
+      with: { channel: test-filters, from: bob, to: carol, text: "for carol" }
+    - call: read
+      with: { channel: test-filters, as: bob, to: bob, exclude_from: bob }
+    - includes: { messages: [{ from: alice, to: bob, text: "for bob" }] }
+    - call: read
+      with: { channel: test-filters, as: bob, to: bob, exclude_from: bob }
+    - includes: { messages: [] }
+    - call: wait
+      with: { channel: test-filters, as: bob, to: bob, exclude_from: bob, timeout_ms: 200 }
+    - includes: { messages: [], timed_out: true }
+    - call: read
+      with: { channel: test-filters, exclude_from: alice, limit: 2 }
+    - includes: { messages: [{ text: "for all" }, { text: "for carol" }] }
+    - call: read
+      with: { channel: test-filters, to: carol, exclude_from: bob }
+    - includes: { messages: [] }
     - call: channels
 
 main:
@@ -59,13 +82,16 @@ post:
 read:
   tool:
     title: Read messages from a channel
-    description: Returns messages from a channel with id greater than after_id, optionally filtered to a reply thread or a ref.
+    description: Returns messages from a channel with id greater than after_id, optionally filtered to a reply thread, a ref, the messages to a reader (to) or not from a name (exclude_from). With as, the board remembers where that reader is and goes on from there.
   params:
     - channel: general
     - after_id: 0
     - limit: 50
     - thread: 0
     - ref: ""
+    - to: ""
+    - exclude_from: ""
+    - as: ""
   steps:
     - fetch:
         import: store
@@ -76,17 +102,25 @@ read:
           limit: v::limit
           thread: v::thread
           ref: v::ref
+          to: v::to
+          exclude_from: v::exclude_from
+          as: v::as
         return: e::result
 
 wait:
   tool:
     title: Long-poll a channel for new messages
-    description: Waits until at least one new message with id > after_id arrives on the channel, or until timeout_ms expires.
+    description: Waits until a new message with id > after_id that passes the filters (thread, ref, to, exclude_from) arrives on the channel, or until timeout_ms expires. With as, the board remembers where that reader is and goes on from there.
   params:
     - channel: general
     - after_id: 0
     - timeout_ms: 30000
     - limit: 50
+    - thread: 0
+    - ref: ""
+    - to: ""
+    - exclude_from: ""
+    - as: ""
   steps:
     - poll:
         import: store
@@ -96,6 +130,11 @@ wait:
           after_id: v::after_id
           timeout_ms: v::timeout_ms
           limit: v::limit
+          thread: v::thread
+          ref: v::ref
+          to: v::to
+          exclude_from: v::exclude_from
+          as: v::as
           signal: e::engine.signal
         return: e::result
 

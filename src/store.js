@@ -136,57 +136,123 @@ export async function post({ channel = 'general', from, text, to, reply_to, refs
   return entry;
 }
 
-export async function read({ channel = 'general', after_id = 0, limit = 50, thread, ref } = {}) {
-  const ch = sanitizeChannel(channel);
-  const after = Number(after_id) || 0;
-  const max = Math.max(1, Math.min(500, Number(limit) || 50));
-  const threadId = parsePositiveId(thread, 'thread');
-  const refFilter = typeof ref === 'string' ? ref.trim().toLowerCase() : '';
+function sanitizeName(raw, label) {
+  const clean = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!clean || clean === '.' || clean === '..') {
+    throw new Error(`Invalid ${label}: ${JSON.stringify(raw)}`);
+  }
+  return clean;
+}
 
-  const all = readAllMessages(ch);
-  let filtered = all.filter((m) => Number(m.id) > after);
+// Where each reader (`as`) is in each channel: { "<reader>": { "<channel>": <last id seen> } }.
+function cursorsFile() {
+  return path.join(boardDir(), 'cursors.json');
+}
+
+function loadCursors() {
+  try {
+    return JSON.parse(fs.readFileSync(cursorsFile(), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function saveCursor(reader, channel, id) {
+  const cursors = loadCursors();
+  cursors[reader] = { ...(cursors[reader] || {}), [channel]: id };
+  fs.mkdirSync(boardDir(), { recursive: true });
+  const tmp = `${cursorsFile()}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(cursors, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, cursorsFile());
+}
+
+// The options of read and wait, made once: which messages a reader wants to see.
+function selection({ channel = 'general', after_id = 0, limit = 50, thread, ref, to, exclude_from, as } = {}) {
+  const ch = sanitizeChannel(channel);
+  const reader = as ? sanitizeName(as, 'reader (as)') : null;
+  const given = Number(after_id) || 0;
+  return {
+    ch,
+    reader,
+    // A reader with no after_id goes on from where it was; an explicit after_id wins.
+    after: reader && !given ? (Number(loadCursors()[reader]?.[ch]) || 0) : given,
+    max: Math.max(1, Math.min(500, Number(limit) || 50)),
+    threadId: parsePositiveId(thread, 'thread'),
+    refFilter: typeof ref === 'string' ? ref.trim().toLowerCase() : '',
+    toFilter: typeof to === 'string' ? to.trim() : '',
+    excluded: typeof exclude_from === 'string' ? exclude_from.trim() : ''
+  };
+}
+
+function select(all, { after, threadId, refFilter, toFilter, excluded }) {
+  let picked = all.filter((m) => Number(m.id) > after);
 
   if (threadId !== null) {
     const byId = new Map(all.map((m) => [Number(m.id), m]));
     if (!byId.has(threadId)) {
-      filtered = [];
+      picked = [];
     } else {
       const rootId = resolveThreadRoot(byId, threadId);
-      filtered = filtered.filter((m) => resolveThreadRoot(byId, Number(m.id)) === rootId);
+      picked = picked.filter((m) => resolveThreadRoot(byId, Number(m.id)) === rootId);
     }
   }
 
   if (refFilter) {
-    filtered = filtered.filter(
+    picked = picked.filter(
       (m) => Array.isArray(m.refs) && m.refs.some((r) => String(r).toLowerCase() === refFilter)
     );
   }
 
-  const slice = filtered.length > max ? filtered.slice(filtered.length - max) : filtered;
-  const lastId = all.length > 0 ? Number(all[all.length - 1].id) || all.length : 0;
+  // to: the messages to this reader and the ones to everyone (no `to`).
+  if (toFilter) picked = picked.filter((m) => !m.to || m.to === toFilter);
+  // exclude_from: not the messages this name wrote, such as a reader's own.
+  if (excluded) picked = picked.filter((m) => m.from !== excluded);
 
-  return {
-    channel: ch,
-    messages: slice,
-    last_id: lastId
-  };
+  return picked;
 }
 
-export async function wait({ channel = 'general', after_id = 0, timeout_ms = 30000, limit = 50, signal } = {}) {
-  const ch = sanitizeChannel(channel);
-  const after = Number(after_id) || 0;
-  const max = Math.max(1, Math.min(500, Number(limit) || 50));
+function readSelected(sel) {
+  const all = readAllMessages(sel.ch);
+  const picked = select(all, sel);
+  const lastId = all.length > 0 ? Number(all[all.length - 1].id) || all.length : 0;
+
+  if (!sel.reader) {
+    // No reader: the newest `limit` of them, as before.
+    const slice = picked.length > sel.max ? picked.slice(picked.length - sel.max) : picked;
+    return { channel: sel.ch, messages: slice, last_id: lastId };
+  }
+
+  // A reader is given the oldest `limit`, so nothing is skipped, and its place moves past them;
+  // when all were given, past the messages its filters left out too.
+  const slice = picked.slice(0, sel.max);
+  const seen = slice.length < picked.length ? Number(slice[slice.length - 1].id) : Math.max(lastId, sel.after);
+  if (seen !== sel.after) saveCursor(sel.reader, sel.ch, seen);
+  return { channel: sel.ch, messages: slice, last_id: lastId, seen };
+}
+
+export async function read(options = {}) {
+  return readSelected(selection(options));
+}
+
+export async function wait({ timeout_ms = 30000, signal, ...options } = {}) {
+  const sel = selection(options);
   const timeout = Math.max(50, Math.min(300000, Number(timeout_ms) || 30000));
 
-  const initial = await read({ channel: ch, after_id: after, limit: max });
+  const initial = readSelected(sel);
   if (initial.messages.length > 0) {
     return { ...initial, timed_out: false };
   }
+  if (initial.seen !== undefined) sel.after = initial.seen;
 
   if (signal?.aborted) {
     return { ...initial, timed_out: true, aborted: true };
   }
 
+  const ch = sel.ch;
   await new Promise((resolve) => {
     let settled = false;
     let watcher = null;
@@ -207,11 +273,9 @@ export async function wait({ channel = 'general', after_id = 0, timeout_ms = 300
       resolve();
     };
 
+    // Wake only for a message this reader wants: not for one its filters leave out.
     const wake = () => {
-      const latest = readAllMessages(ch);
-      if (latest.some((m) => Number(m.id) > after)) {
-        done();
-      }
+      if (select(readAllMessages(ch), sel).length > 0) done();
     };
 
     if (!waiters.has(ch)) waiters.set(ch, new Set());
@@ -232,7 +296,7 @@ export async function wait({ channel = 'general', after_id = 0, timeout_ms = 300
     const timer = setTimeout(done, timeout);
   });
 
-  const final = await read({ channel: ch, after_id: after, limit: max });
+  const final = readSelected(sel);
   return {
     ...final,
     timed_out: final.messages.length === 0
