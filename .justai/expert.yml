@@ -1,0 +1,14 @@
+# What this repo tells the Flownet expert about itself.
+#
+# Everything under .justai/ is synced by fnetai/expert-sync into the `flownet` dataset (the
+# action's default, so no `dataset:` line). .justai/expert/reference/agent-board.md walks
+# through the project: written for an agent or a developer who wants a message board for
+# agents on one machine, or a small, whole example of a Flownet flow served as an MCP server
+# with a long-poll tool, a resource with changes, and a play list.
+#
+# One source is synced with it:
+#
+#   src/     the flows (one per tool, the resource, the play list) and the store
+sources:
+  - dir: src
+    patterns: ["*"]
