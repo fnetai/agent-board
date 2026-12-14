@@ -6,13 +6,17 @@ features:
   s::runtime.type: bun
   s::app.enabled: false
   s::cli.bin: agent-board
+  # Where the board serves: its default; AGENT_BOARD_PORT / AGENT_BOARD_HOST or
+  # --cli-port / --cli-host set another from outside (Flownet CLI 1.47.0).
+  s::cli.port: 7337
+  s::cli.host: 127.0.0.1
 
 commands:
   serve:
-    description: Start agent-board MCP server over Streamable HTTP on localhost:7337
+    description: Start the agent-board MCP server over Streamable HTTP (127.0.0.1:7337 unless AGENT_BOARD_PORT / AGENT_BOARD_HOST say another)
     usage: frun serve
     steps:
-      - fnet cli --cli-mode mcp --mcp-transport http --cli-host 127.0.0.1 --cli-port 7337
+      - fnet cli --cli-mode mcp --mcp-transport http
   play:
     description: Play the built-in MCP verification suite
     usage: frun play

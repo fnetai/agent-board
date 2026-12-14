@@ -138,7 +138,8 @@ To keep it running, compile and install it with fbin, then run it as a user serv
 fnet install                   # one binary in ~/.fnet/bin, recorded by fbin
 fservice manifest create       # binary agent-board, system: false, args:
                                #   --cli-mode mcp --mcp-transport http
-                               #   --cli-host 127.0.0.1 --cli-port 7337
+                               #   (port and address from the project file;
+                               #   AGENT_BOARD_PORT in the manifest's env for another)
 fservice register <manifest> --start
 ```
 
