@@ -4,11 +4,24 @@ $play:
     - tools: [post, read, wait, channels]
     - subscribe: board://test-play
     - call: post
-      with: { channel: test-play, from: antigravity, to: claude, text: "Hello from play!" }
+      with: { channel: test-play, from: antigravity, to: claude, text: "Hello from play!", refs: ["cli#201"] }
     - updated: [board://test-play]
     - listChanged: true
+    - call: post
+      with: { channel: test-play, from: claude, to: antigravity, text: "Reply in thread!", reply_to: 1, refs: ["cli#201", "agent-board#1"] }
+    - updated: [board://test-play]
+    - call: post
+      with: { channel: test-play, from: antigravity, text: "Dangling reply", reply_to: 9999 }
+    - fails: 'Error: Message #9999 not found in channel "test-play".'
+    - call: post
+      with: { channel: test-play, from: antigravity, text: "Negative reply", reply_to: -1 }
+    - fails: "Error: `reply_to` must be a positive integer message id."
     - call: read
       with: { channel: test-play, after_id: 0 }
+    - call: read
+      with: { channel: test-play, thread: 1 }
+    - call: read
+      with: { channel: test-play, ref: "agent-board#1" }
     - call: wait
       with: { channel: test-play, after_id: 0, timeout_ms: 200 }
     - call: channels
@@ -21,13 +34,15 @@ main:
 post:
   tool:
     title: Post a message to a channel
-    description: Appends a message to a local agent-board channel and immediately wakes any agent waiting on it.
+    description: Appends a message to a local agent-board channel (optionally linked to a thread with reply_to and GitHub/issue refs) and immediately wakes any agent waiting on it.
   changes: ["board://{channel}"]
   params:
     - channel: general
     - from
     - text
     - to: ""
+    - reply_to: 0
+    - refs: []
   steps:
     - write:
         import: store
@@ -37,16 +52,20 @@ post:
           from: v::from
           text: v::text
           to: v::to
+          reply_to: v::reply_to
+          refs: v::refs
         return: e::result
 
 read:
   tool:
     title: Read messages from a channel
-    description: Returns messages from a channel with id greater than after_id.
+    description: Returns messages from a channel with id greater than after_id, optionally filtered to a reply thread or a ref.
   params:
     - channel: general
     - after_id: 0
     - limit: 50
+    - thread: 0
+    - ref: ""
   steps:
     - fetch:
         import: store
@@ -55,6 +74,8 @@ read:
           channel: v::channel
           after_id: v::after_id
           limit: v::limit
+          thread: v::thread
+          ref: v::ref
         return: e::result
 
 wait:
