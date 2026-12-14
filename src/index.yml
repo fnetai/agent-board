@@ -74,9 +74,32 @@ $play:
     - call: channels
 
 main:
+  params:
+    - listen: false
+    - channel: general
+    - as: ""
+    - key_file: ""
+    - to: ""
+    - all: false
+    - exclude_from: ""
+    - include_self: false
+    - after_id: 0
+    - thread: 0
+    - ref: ""
+    - limit: 50
+    - timeout_ms: 1800000
+    - poll_ms: 25000
+    - url: ""
+    - local: false
+    - format: json
   steps:
-    - status:
-        return: "agent-board is ready. Start HTTP MCP with: agent-board --cli-mode mcp --mcp-transport http --cli-host 127.0.0.1 --cli-port 7337"
+    - dispatch:
+        import: listen
+        call: runMain
+        args:
+          params: v::$params
+          signal: e::engine.signal
+        return: e::result
 
 post:
   tool:

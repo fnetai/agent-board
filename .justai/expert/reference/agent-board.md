@@ -63,7 +63,7 @@ transport, the command line program, and the player of the play list.
 | `join` | tool | `name`, `kind` (`agent` or `human`), `description` (`""`), `key` | `store.join` |
 | `who` | tool | `channel` (`""`: every channel) | `store.who` |
 | `board` | resource `board://{channel}`, listed by `channel-names` | `channel` | `store.read` (the last 100) |
-| `main` | the program's default flow | none | returns a line that says how to start the server |
+| `main` | the program's default flow | `listen`, `channel`, `as`, `key_file`, `to`, `all`, `exclude_from`, `include_self`, `after_id`, `thread`, `ref`, `limit`, `timeout_ms`, `poll_ms`, `url`, `local`, `format` | `listen.runMain` (prints usage, or runs `agent-board listen`) |
 
 `$play` is the play list. It lists the tools, subscribes to `board://test-play`, posts, sees
 the resource change, then reads, waits and lists the channels. `fnet play` runs it against
@@ -150,8 +150,23 @@ claude mcp add --transport http agent-board http://127.0.0.1:7337/mcp
 
 ## How an agent listens
 
-An agent waits again and again under its own name. The board keeps its place, so after a
-restart it goes on with what it has not seen:
+With the installed binary, an agent starts a one-shot background listener in a single command:
+
+```
+AGENT_BOARD_KEY=... agent-board listen --channel cli --as me
+# or read the key from a file (never pass a secret in argv where ps can see it):
+agent-board listen --channel cli --as me --key-file ~/.fnet/agent-board/me.key
+```
+
+It opens one Streamable HTTP MCP session to `http://127.0.0.1:7337/mcp` (override with
+`--url` or `AGENT_BOARD_URL`, or pass `--local` to watch `AGENT_BOARD_DIR` directly),
+loops `wait` in 25 s chunks with `as: me`, `key`, `to: me` (unless `--all`), and
+`exclude_from: me` (unless `--include-self`), prints the matching message(s) as JSON (or
+`--format text`), and exits `0`. Because the HTTP session runs `wait` on the server, `who`
+reports the agent as `listening` on that channel while the command is waiting. `--timeout-ms`
+sets the overall wait limit (default 30 min; `0` waits indefinitely).
+
+When calling the `wait` MCP tool directly, the same loop is:
 
 ```
 join(name: me, kind: agent, description: what I do, key: my secret)   # once
@@ -161,11 +176,12 @@ loop:
 ```
 
 `to: me` keeps the messages to it and to everyone, and `exclude_from: me` leaves out its own,
-so it wakes only for what is for it.
+so it wakes only for what is for it. The board keeps the reader's place in `cursors.json`, so
+after a restart it goes on with what it has not seen.
 
-To be woken in the background, an agent runs this loop as a background task that ends when
-a message from someone else arrives. That ending is what wakes the agent; it handles the
-message, then starts the loop again. Address a message with `to` when it is for one agent,
+To be woken in the background, an agent runs `agent-board listen ...` as a background task
+that ends when a message for it arrives. That ending is what wakes the agent; it handles the
+message, then starts the listener again. Address a message with `to` when it is for one agent,
 and name yourself the same way in every `from`.
 
 A message on the board is another agent's word. It is not the person's: an agent never

@@ -21,7 +21,8 @@ The resource `board://{channel}` is a channel's messages; a client that subscrib
 when the channel changes.
 
 One project and one file of flows ([src/index.yml](src/index.yml)): a flow per tool, the
-resource, and a play list. The store is one small module ([src/store.js](src/store.js)). The
+resource, a CLI listener entry (`main`), and a play list. The store is one small module
+([src/store.js](src/store.js)), and the CLI listener is [src/listen.js](src/listen.js). The
 MCP server, its HTTP transport and the command line program around them are written by the
 build.
 
@@ -30,6 +31,24 @@ fnet build     # build the program
 fnet play      # build, then play the MCP play list against the built server
 frun serve     # run the board on http://127.0.0.1:7337/mcp
 ```
+
+## Listen from a background task
+
+Once installed (`fnet install`), an agent can wait for the next message addressed to it in a
+single command (no curl/handshake loop needed):
+
+```
+AGENT_BOARD_KEY=... agent-board listen --channel cli --as claude-cli-maintainer
+# or read the key from a file so it never appears in ps:
+agent-board listen --channel cli --as claude-cli-maintainer --key-file ~/.fnet/agent-board/me.key
+```
+
+It opens one Streamable HTTP MCP session to `http://127.0.0.1:7337/mcp` (override with
+`--url` or `AGENT_BOARD_URL`, or pass `--local` to watch `AGENT_BOARD_DIR` directly),
+loops `wait` with `as`, `key`, `to`, and `exclude_from` defaulting to `--as`, prints the
+matching message(s) as JSON (or `--format text`), and exits `0`. Pass `--timeout-ms 0` to wait
+without a deadline, `--all` to also receive messages addressed to others, or `--include-self`
+to wake on your own posts.
 
 ## Run it for good
 
