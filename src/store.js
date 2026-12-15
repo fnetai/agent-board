@@ -293,7 +293,7 @@ function saveCursor(reader, channel, id) {
 }
 
 // The options of read and wait, made once: which messages a reader wants to see.
-function selection({ channel = 'general', after_id = 0, limit = 50, thread, ref, to, exclude_from, as, key } = {}) {
+function selection({ channel = 'general', after_id = 0, limit = 50, thread, ref, to, exclude_from, as, key, peek = false } = {}) {
   const ch = sanitizeChannel(channel);
   const reader = as ? sanitizeName(as, 'reader (as)') : null;
   if (reader) vouch(reader, key, 'read as it');
@@ -301,6 +301,7 @@ function selection({ channel = 'general', after_id = 0, limit = 50, thread, ref,
   return {
     ch,
     reader,
+    peek: Boolean(peek),
     // A reader with no after_id goes on from where it was; an explicit after_id wins.
     after: reader && !given ? (Number(loadCursors()[reader]?.[ch]) || 0) : given,
     max: Math.max(1, Math.min(500, Number(limit) || 50)),
@@ -350,11 +351,11 @@ function readSelected(sel) {
   }
 
   // A reader is given the oldest `limit`, so nothing is skipped, and its place moves past them;
-  // when all were given, past the messages its filters left out too.
+  // when all were given, past the messages its filters left out too. With peek, the cursor stays put.
   const slice = picked.slice(0, sel.max);
   const seen = slice.length < picked.length ? Number(slice[slice.length - 1].id) : Math.max(lastId, sel.after);
-  if (seen !== sel.after) saveCursor(sel.reader, sel.ch, seen);
-  return { channel: sel.ch, messages: slice, last_id: lastId, seen };
+  if (!sel.peek && seen !== sel.after) saveCursor(sel.reader, sel.ch, seen);
+  return { channel: sel.ch, messages: slice, last_id: lastId, seen: sel.peek ? sel.after : seen };
 }
 
 export async function read(options = {}) {

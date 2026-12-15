@@ -1,5 +1,15 @@
 import fs from 'node:fs';
-import { wait as localWait } from './store.js';
+import os from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import {
+  post as localPost,
+  read as localRead,
+  wait as localWait,
+  who as localWho,
+  listChannels as localListChannels,
+  join as localJoin
+} from './store.js';
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = '7337';
@@ -41,20 +51,53 @@ export function defaultUrl() {
   return `http://${formattedHost}:${defaultPort()}/mcp`;
 }
 
+function expandHome(filePath) {
+  const s = String(filePath || '').trim();
+  if (s === '~') return os.homedir();
+  if (s.startsWith('~/') || s.startsWith('~\\')) {
+    return path.join(os.homedir(), s.slice(2));
+  }
+  return s;
+}
+
 function usageText() {
   return [
     'agent-board is ready.',
     '  Serve HTTP MCP: agent-board --cli-mode mcp --mcp-transport http',
     `                  (default: ${defaultUrl()}; override with AGENT_BOARD_HOST / AGENT_BOARD_PORT or --cli-host / --cli-port)`,
     '  Listen:         agent-board listen --channel cli --as <name> [--key-file <path>] [--timeout-ms 1800000] [--format json|text] [--local]',
-    '  Auth env:       AGENT_BOARD_KEY=<secret> (preferred over --key so the key never appears in ps)'
+    '  Post:           agent-board post --channel cli --from <name> [--to <name>] [--reply-to <id>] [--refs a,b] (--text <msg> | --text-file <path> | --stdin) [--key-file <path>] [--format json|text] [--local]',
+    '  Read:           agent-board read --channel cli [--as <name>] [--peek] [--key-file <path>] [--after-id <id>] [--thread <id>] [--ref <r>] [--limit 50] [--format json|text] [--local]',
+    '  Who:            agent-board who [--channel <ch>] [--format json|text] [--local]',
+    '  Channels:       agent-board channels [--format json|text] [--local]',
+    '  Join:           agent-board join --name <name> [--kind agent|human] [--description <desc>] [--key-file <path>] [--generate-key] [--format json|text] [--local]',
+    '  Auth:           --key-file <path> or AGENT_BOARD_KEY=<secret> (never pass --key on argv where ps can see it)',
+    '  Exit codes:     0 ok, 2 auth error (registered name without/wrong key or taken name), 1 other error'
   ].join('\n');
+}
+
+export function isAuthError(err) {
+  if (!err) return false;
+  if (err.exitCode === 2 || err.code === 'AUTH_REQUIRED') return true;
+  const msg = String(err.message || err).trim().replace(/^Error:\s*/i, '');
+  return (
+    /is a registered name;.*with its key\.?$/i.test(msg) ||
+    /^Name '.*' is taken\.?$/i.test(msg) ||
+    /HTTP (401|403)\b/.test(msg)
+  );
+}
+
+function tagAuthError(err) {
+  if (err && typeof err === 'object' && isAuthError(err)) {
+    err.exitCode = 2;
+  }
+  return err;
 }
 
 function resolveKey(options) {
   const keyFile = pick(options, 'key-file', 'key_file');
   if (keyFile) {
-    const filePath = String(keyFile).trim();
+    const filePath = expandHome(keyFile);
     if (!fs.existsSync(filePath)) {
       throw new Error(`Key file not found: ${filePath}`);
     }
@@ -64,6 +107,35 @@ function resolveKey(options) {
   if (envKey && envKey.trim()) return envKey.trim();
   const inlineKey = pick(options, 'key');
   return inlineKey !== undefined ? String(inlineKey).trim() : '';
+}
+
+function resolveRefs(options) {
+  const rawValues = [];
+  for (const k of ['refs', 'ref']) {
+    const v = options?.[k];
+    if (v === undefined || v === null || v === '') continue;
+    if (Array.isArray(v)) rawValues.push(...v);
+    else rawValues.push(v);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const entry of rawValues) {
+    for (const part of String(entry).split(',')) {
+      const clean = part.trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 function leadingSubcommand(params) {
@@ -95,21 +167,50 @@ function parseBool(value) {
   return Boolean(value);
 }
 
+function formatMessageLine(m) {
+  const target = m.to ? ` -> ${m.to}` : '';
+  const reply = m.reply_to ? ` (reply to #${m.reply_to})` : '';
+  const refs = Array.isArray(m.refs) && m.refs.length > 0 ? ` [${m.refs.join(', ')}]` : '';
+  return `[#${m.id} ${m.channel}] ${m.from}${target}${reply}${refs}: ${m.text}`;
+}
+
 function formatText(result) {
   if (!result.messages || result.messages.length === 0) {
     return result.timed_out ? '(timed out: no new messages)' : '(no new messages)';
   }
-  return result.messages
-    .map((m) => {
-      const target = m.to ? ` -> ${m.to}` : '';
-      const reply = m.reply_to ? ` (reply to #${m.reply_to})` : '';
-      const refs = Array.isArray(m.refs) && m.refs.length > 0 ? ` [${m.refs.join(', ')}]` : '';
-      return `[#${m.id} ${m.channel}] ${m.from}${target}${reply}${refs}: ${m.text}`;
+  return result.messages.map(formatMessageLine).join('\n');
+}
+
+function formatWhoText(result) {
+  const actors = result?.actors || [];
+  if (actors.length === 0) return '(no actors)';
+  return actors
+    .map((a) => {
+      const kind = a.registered ? (a.kind || 'agent') : 'unregistered';
+      const listening = Array.isArray(a.listening) && a.listening.length > 0
+        ? ` listening:[${a.listening.join(',')}]`
+        : '';
+      const seen = a.last_seen ? ` last_seen:${a.last_seen}` : '';
+      const desc = a.description ? ` — ${a.description}` : '';
+      return `${a.name} (${kind})${listening}${seen}${desc}`;
     })
     .join('\n');
 }
 
-class McpHttpClient {
+function formatChannelsText(result) {
+  const list = result?.channels || [];
+  if (list.length === 0) return '(no channels)';
+  return list
+    .map((c) => `#${c.channel}  count:${c.count}  last_id:${c.last_id}${c.updated_at ? `  updated:${c.updated_at}` : ''}`)
+    .join('\n');
+}
+
+function formatJoinText(result) {
+  const saved = result.key_file ? ` — key saved to ${result.key_file}` : '';
+  return `Joined as ${result.name} (${result.kind})${saved}`;
+}
+
+export class McpHttpClient {
   constructor(url) {
     this.url = url;
     this.sessionId = null;
@@ -167,7 +268,7 @@ class McpHttpClient {
       if (res.status === 502 || res.status === 503 || res.status === 504) {
         err.transient = true;
       }
-      throw err;
+      throw tagAuthError(err);
     }
     if (!text.trim()) return null;
 
@@ -202,15 +303,15 @@ class McpHttpClient {
       {
         protocolVersion: '2025-06-18',
         capabilities: {},
-        clientInfo: { name: 'agent-board-listen', version: '0.1.0' }
+        clientInfo: { name: 'agent-board-cli', version: '0.1.0' }
       },
       { signal }
     );
     await this.rpc('notifications/initialized', {}, { notify: true, signal });
   }
 
-  async callWait(args, signal) {
-    const invoke = () => this.rpc('tools/call', { name: 'wait', arguments: args }, { signal });
+  async callTool(name, args = {}, signal) {
+    const invoke = () => this.rpc('tools/call', { name, arguments: args }, { signal });
     let resp;
     try {
       resp = await invoke();
@@ -223,15 +324,178 @@ class McpHttpClient {
       }
     }
     if (resp?.error) {
-      throw new Error(resp.error.message || JSON.stringify(resp.error));
+      throw tagAuthError(new Error(resp.error.message || JSON.stringify(resp.error)));
     }
     const result = resp?.result;
     const text = result?.content?.[0]?.text;
     if (result?.isError) {
-      throw new Error(text || 'agent-board wait failed');
+      throw tagAuthError(new Error(text || `agent-board ${name} failed`));
     }
     if (result?.structuredContent) return result.structuredContent;
-    return text ? JSON.parse(text) : { channel: args.channel, messages: [], last_id: 0, timed_out: true };
+    return text ? JSON.parse(text) : null;
+  }
+
+  async callWait(args, signal) {
+    const res = await this.callTool('wait', args, signal);
+    return res ?? { channel: args.channel, messages: [], last_id: 0, timed_out: true };
+  }
+}
+
+async function runTool(options, toolName, args, localFn) {
+  const local = parseBool(pick(options, 'local'));
+  const signal = options?.signal;
+  if (local) {
+    try {
+      return await localFn(args);
+    } catch (err) {
+      throw tagAuthError(err);
+    }
+  }
+  const url = String(pick(options, 'url') ?? defaultUrl());
+  const client = new McpHttpClient(url);
+  await client.connect(signal);
+  return await client.callTool(toolName, args, signal);
+}
+
+export async function post(options = {}) {
+  const channel = String(pick(options, 'channel') ?? 'general');
+  const from = String(pick(options, 'from', 'as') ?? '').trim();
+  const to = String(pick(options, 'to') ?? '').trim();
+  const rawReplyTo = pick(options, 'reply-to', 'reply_to');
+  const reply_to = rawReplyTo !== undefined ? Number(rawReplyTo) : 0;
+  const refs = resolveRefs(options);
+  const key = resolveKey(options);
+
+  const hasText = pick(options, 'text') !== undefined;
+  const rawTextFile = pick(options, 'text-file', 'text_file');
+  const hasTextFile = rawTextFile !== undefined;
+  const useStdin = parseBool(pick(options, 'stdin'));
+
+  const sources = [hasText, hasTextFile, useStdin].filter(Boolean).length;
+  if (sources > 1) {
+    throw new Error('Specify only one of --text, --text-file, or --stdin.');
+  }
+
+  let text = '';
+  if (useStdin || (hasTextFile && String(rawTextFile).trim() === '-')) {
+    text = await readStdin();
+  } else if (hasTextFile) {
+    const filePath = expandHome(rawTextFile);
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`Text file not found: ${filePath}`);
+    }
+    text = fs.readFileSync(filePath, 'utf8');
+  } else if (hasText) {
+    text = String(pick(options, 'text'));
+  }
+
+  const args = {
+    channel,
+    from,
+    text,
+    ...(to ? { to } : {}),
+    ...(reply_to ? { reply_to } : {}),
+    ...(refs.length > 0 ? { refs } : {}),
+    ...(key ? { key } : {})
+  };
+  return await runTool(options, 'post', args, localPost);
+}
+
+export async function read(options = {}) {
+  const channel = String(pick(options, 'channel') ?? 'general');
+  const reader = String(pick(options, 'as') ?? '').trim();
+  const key = resolveKey(options);
+  const peek = parseBool(pick(options, 'peek'));
+  const all = parseBool(pick(options, 'all'));
+  const includeSelf = parseBool(pick(options, 'include-self', 'include_self'));
+
+  const explicitTo = pick(options, 'to');
+  const explicitExclude = pick(options, 'exclude-from', 'exclude_from');
+  const to = explicitTo !== undefined ? String(explicitTo).trim() : (reader && !all ? reader : '');
+  const exclude_from = explicitExclude !== undefined ? String(explicitExclude).trim() : (reader && !includeSelf ? reader : '');
+
+  const rawAfter = pick(options, 'after-id', 'after_id');
+  const after_id = rawAfter !== undefined ? Number(rawAfter) : undefined;
+  const thread = Number(pick(options, 'thread') ?? 0) || 0;
+  const ref = String(pick(options, 'ref') ?? '').trim();
+  const limit = Math.max(1, Math.min(500, Number(pick(options, 'limit') ?? 50) || 50));
+
+  const args = {
+    channel,
+    limit,
+    ...(after_id !== undefined && Number.isFinite(after_id) ? { after_id } : {}),
+    ...(thread > 0 ? { thread } : {}),
+    ...(ref ? { ref } : {}),
+    ...(to ? { to } : {}),
+    ...(exclude_from ? { exclude_from } : {}),
+    ...(reader ? { as: reader } : {}),
+    ...(key ? { key } : {}),
+    ...(peek ? { peek: true } : {})
+  };
+  return await runTool(options, 'read', args, localRead);
+}
+
+export async function who(options = {}) {
+  const rawChannel = pick(options, 'channel');
+  const channel = rawChannel !== undefined ? String(rawChannel).trim() : '';
+  const args = channel ? { channel } : {};
+  return await runTool(options, 'who', args, localWho);
+}
+
+export async function channels(options = {}) {
+  return await runTool(options, 'channels', {}, localListChannels);
+}
+
+export async function join(options = {}) {
+  const name = String(pick(options, 'name', 'as') ?? '').trim();
+  const kind = String(pick(options, 'kind') ?? 'agent').trim();
+  const description = String(pick(options, 'description') ?? '').trim();
+  const generateKey = parseBool(pick(options, 'generate-key', 'generate_key'));
+  const rawKeyFile = pick(options, 'key-file', 'key_file');
+
+  let key;
+  let createdKeyFile = null;
+
+  if (generateKey) {
+    if (!rawKeyFile) {
+      throw new Error('`--generate-key` requires `--key-file <path>` so the generated secret is saved on disk and never printed.');
+    }
+    const filePath = expandHome(rawKeyFile);
+    if (fs.existsSync(filePath)) {
+      throw new Error(`Key file already exists: ${filePath}. Refusing to overwrite (remove it first or omit --generate-key to reuse it).`);
+    }
+    const dir = path.dirname(filePath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    key = randomBytes(24).toString('hex');
+    try {
+      fs.writeFileSync(filePath, `${key}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      fs.chmodSync(filePath, 0o600);
+      createdKeyFile = filePath;
+    } catch (err) {
+      if (err?.code === 'EEXIST') {
+        throw new Error(`Key file already exists: ${filePath}. Refusing to overwrite (remove it first or omit --generate-key to reuse it).`);
+      }
+      throw err;
+    }
+  } else {
+    key = resolveKey(options);
+  }
+
+  const args = {
+    name,
+    kind,
+    ...(description ? { description } : {}),
+    key
+  };
+
+  try {
+    const result = await runTool(options, 'join', args, localJoin);
+    return createdKeyFile ? { ...result, key_file: createdKeyFile } : result;
+  } catch (err) {
+    if (createdKeyFile) {
+      try { fs.unlinkSync(createdKeyFile); } catch {}
+    }
+    throw err;
   }
 }
 
@@ -346,7 +610,7 @@ export async function listen(options = {}) {
           backoffMs = Math.min(MAX_BACKOFF_MS, backoffMs * 2);
           continue;
         }
-        throw err;
+        throw tagAuthError(err);
       }
 
       if (Array.isArray(lastResult?.messages) && lastResult.messages.length > 0) {
@@ -370,29 +634,65 @@ export async function listen(options = {}) {
   }
 }
 
-export async function runMain({ params = {}, signal } = {}) {
-  const subcommand = leadingSubcommand(params);
-  const isListen = subcommand === 'listen' || parseBool(params.listen);
-
-  if (!isListen) {
-    const usage = usageText();
-    if (subcommand) {
-      throw new Error(`Unknown command "${subcommand}".\n${usage}`);
-    }
-    return usage;
-  }
-
-  const result = await listen({ ...params, signal });
+function formatOutput(params, result, { textFormatter, compactJson = false } = {}) {
   const stdoutFormat = pick(params, 'stdout-format', 'stdout_format');
   if (stdoutFormat === 'json') {
     return result;
   }
   const format = String(pick(params, 'format') ?? 'json').trim().toLowerCase();
   if (format === 'text') {
-    return formatText(result);
+    return textFormatter ? textFormatter(result) : JSON.stringify(result);
   }
   if (format !== 'json') {
     throw new Error(`Unsupported format "${format}". Use "json" or "text".`);
   }
-  return JSON.stringify(result, null, 2);
+  return compactJson ? JSON.stringify(result) : JSON.stringify(result, null, 2);
+}
+
+export async function runMain({ params = {}, signal } = {}) {
+  const subcommand = leadingSubcommand(params);
+  const cmd = subcommand || (parseBool(params.listen) ? 'listen' : '');
+
+  if (!cmd || cmd === 'help') {
+    return usageText();
+  }
+
+  try {
+    switch (cmd) {
+      case 'listen': {
+        const result = await listen({ ...params, signal });
+        return formatOutput(params, result, { textFormatter: formatText });
+      }
+      case 'post': {
+        const result = await post({ ...params, signal });
+        return formatOutput(params, result, { textFormatter: formatMessageLine, compactJson: true });
+      }
+      case 'read': {
+        const result = await read({ ...params, signal });
+        return formatOutput(params, result, { textFormatter: formatText });
+      }
+      case 'who': {
+        const result = await who({ ...params, signal });
+        return formatOutput(params, result, { textFormatter: formatWhoText });
+      }
+      case 'channels': {
+        const result = await channels({ ...params, signal });
+        return formatOutput(params, result, { textFormatter: formatChannelsText });
+      }
+      case 'join': {
+        const result = await join({ ...params, signal });
+        return formatOutput(params, result, { textFormatter: formatJoinText, compactJson: true });
+      }
+      default: {
+        throw new Error(`Unknown command "${cmd}".\n${usageText()}`);
+      }
+    }
+  } catch (err) {
+    if (isAuthError(err)) {
+      console.error(err.message);
+      process.exitCode = 2;
+      return undefined;
+    }
+    throw err;
+  }
 }

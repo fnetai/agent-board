@@ -67,8 +67,14 @@ $play:
       with: { channel: test-actors, as: dora }
     - fails: "Error: 'dora' is a registered name; read as it with its key."
     - call: read
+      with: { channel: test-actors, as: dora, key: dora-secret-key-1, peek: true, limit: 1 }
+    - includes: { messages: [{ from: dora, verified: true }] }
+    - call: read
       with: { channel: test-actors, as: dora, key: dora-secret-key-1, limit: 1 }
     - includes: { messages: [{ from: dora, verified: true }] }
+    - call: read
+      with: { channel: test-actors, as: dora, key: dora-secret-key-1, limit: 1 }
+    - includes: { messages: [] }
     - call: who
     - includes: { actors: [{ name: dora, kind: agent, description: "a play actor", registered: true, listening: [] }] }
     - call: channels
@@ -78,7 +84,9 @@ main:
     - listen: false
     - channel: general
     - as: ""
+    - from: ""
     - key_file: ""
+    - key: ""
     - to: ""
     - all: false
     - exclude_from: ""
@@ -86,6 +94,16 @@ main:
     - after_id: 0
     - thread: 0
     - ref: ""
+    - refs: ""
+    - reply_to: 0
+    - text: ""
+    - text_file: ""
+    - stdin: false
+    - peek: false
+    - name: ""
+    - kind: agent
+    - description: ""
+    - generate_key: false
     - limit: 50
     - timeout_ms: 1800000
     - poll_ms: 25000
@@ -143,6 +161,7 @@ read:
     - exclude_from: ""
     - as: ""
     - key: ""
+    - peek: false
   steps:
     - fetch:
         import: store
@@ -157,6 +176,7 @@ read:
           exclude_from: v::exclude_from
           as: v::as
           key: v::key
+          peek: v::peek
         return: e::result
 
 wait:

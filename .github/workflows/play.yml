@@ -28,3 +28,4 @@ jobs:
       - run: fnet play
         env:
           AGENT_BOARD_DIR: ${{ runner.temp }}/agent-board
+      - run: bun test test/cli.test.js
