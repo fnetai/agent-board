@@ -258,4 +258,89 @@ describe('agent-board CLI subcommands', () => {
     );
     expect(unauth.code).toBe(2);
   });
+
+  test('multi-recipient to (comma, whitespace, array) reaches every listed reader and excludes others (#9)', async () => {
+    // 1. Comma-separated multi-recipient via CLI + HTTP MCP server
+    const posted = runCli([
+      'post',
+      '--channel', 'multi-ch',
+      '--from', 'alice',
+      '--to', 'claude-cli-maintainer, antigravity, mp-atom-ag',
+      '--text', 'hello team',
+      '--key-file', aliceKey
+    ]);
+    expect(posted.code).toBe(0);
+    const msg = JSON.parse(posted.stdout.trim());
+    expect(msg.to).toBe('claude-cli-maintainer, antigravity, mp-atom-ag');
+
+    // Every listed recipient sees it via read --as
+    for (const reader of ['claude-cli-maintainer', 'antigravity', 'mp-atom-ag']) {
+      const r = runCli(['read', '--channel', 'multi-ch', '--as', reader, '--peek']);
+      expect(r.code).toBe(0);
+      const parsed = JSON.parse(r.stdout);
+      expect(parsed.messages.map((m) => m.text)).toEqual(['hello team']);
+    }
+
+    // Unlisted readers and partial-prefix names do NOT see it
+    for (const outsider of ['dave', 'antigrav', 'atom']) {
+      const r = runCli(['read', '--channel', 'multi-ch', '--as', outsider, '--peek']);
+      expect(r.code).toBe(0);
+      expect(JSON.parse(r.stdout).messages).toEqual([]);
+    }
+
+    // 2. Whitespace-separated list via CLI also matches each listed reader and wakes `listen`
+    const postedWs = runCli([
+      'post',
+      '--channel', 'multi-ws',
+      '--from', 'alice',
+      '--to', 'bob   carol',
+      '--text', 'whitespace list',
+      '--key-file', aliceKey
+    ]);
+    expect(postedWs.code).toBe(0);
+
+    const bobListen = runCli(['listen', '--channel', 'multi-ws', '--as', 'bob', '--timeout-ms', '2000']);
+    expect(bobListen.code).toBe(0);
+    expect(JSON.parse(bobListen.stdout).messages.map((m) => m.text)).toEqual(['whitespace list']);
+
+    const carolRead = runCli(['read', '--channel', 'multi-ws', '--as', 'carol']);
+    expect(carolRead.code).toBe(0);
+    expect(JSON.parse(carolRead.stdout).messages.map((m) => m.text)).toEqual(['whitespace list']);
+
+    const daveRead = runCli(['read', '--channel', 'multi-ws', '--as', 'dave']);
+    expect(daveRead.code).toBe(0);
+    expect(JSON.parse(daveRead.stdout).messages).toEqual([]);
+
+    // 3. Direct store.js check: array `to` on post(), legacy array `m.to` in JSONL, single-recipient, and broadcast
+    const { post: storePost, read: storeRead } = await import('../src/store.js');
+    const prevDir = process.env.AGENT_BOARD_DIR;
+    const directDir = path.join(tmpRoot, 'direct-multi');
+    process.env.AGENT_BOARD_DIR = directDir;
+    try {
+      await storePost({ channel: 'unit-to', from: 'alice', to: ['bob', 'carol'], text: 'array-post' });
+      await storePost({ channel: 'unit-to', from: 'alice', to: 'bob', text: 'single-bob' });
+      await storePost({ channel: 'unit-to', from: 'alice', text: 'broadcast-all' });
+      // Raw JSONL entry with array `m.to` (verifies select() handles array values directly too)
+      fs.appendFileSync(
+        path.join(directDir, 'unit-to.jsonl'),
+        `${JSON.stringify({ id: 4, ts: new Date().toISOString(), channel: 'unit-to', from: 'alice', to: ['carol', 'eve'], text: 'raw-array-jsonl' })}\n`,
+        'utf8'
+      );
+
+      const forBob = await storeRead({ channel: 'unit-to', to: 'bob' });
+      expect(forBob.messages.map((m) => m.text)).toEqual(['array-post', 'single-bob', 'broadcast-all']);
+
+      const forCarol = await storeRead({ channel: 'unit-to', to: 'carol' });
+      expect(forCarol.messages.map((m) => m.text)).toEqual(['array-post', 'broadcast-all', 'raw-array-jsonl']);
+
+      const forEve = await storeRead({ channel: 'unit-to', to: 'eve' });
+      expect(forEve.messages.map((m) => m.text)).toEqual(['broadcast-all', 'raw-array-jsonl']);
+
+      const forFrank = await storeRead({ channel: 'unit-to', to: 'frank' });
+      expect(forFrank.messages.map((m) => m.text)).toEqual(['broadcast-all']);
+    } finally {
+      if (prevDir === undefined) delete process.env.AGENT_BOARD_DIR;
+      else process.env.AGENT_BOARD_DIR = prevDir;
+    }
+  });
 });

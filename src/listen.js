@@ -168,7 +168,8 @@ function parseBool(value) {
 }
 
 function formatMessageLine(m) {
-  const target = m.to ? ` -> ${m.to}` : '';
+  const toText = Array.isArray(m.to) ? m.to.join(', ') : m.to;
+  const target = toText ? ` -> ${toText}` : '';
   const reply = m.reply_to ? ` (reply to #${m.reply_to})` : '';
   const refs = Array.isArray(m.refs) && m.refs.length > 0 ? ` [${m.refs.join(', ')}]` : '';
   return `[#${m.id} ${m.channel}] ${m.from}${target}${reply}${refs}: ${m.text}`;
@@ -360,7 +361,8 @@ async function runTool(options, toolName, args, localFn) {
 export async function post(options = {}) {
   const channel = String(pick(options, 'channel') ?? 'general');
   const from = String(pick(options, 'from', 'as') ?? '').trim();
-  const to = String(pick(options, 'to') ?? '').trim();
+  const rawTo = pick(options, 'to');
+  const to = Array.isArray(rawTo) ? rawTo.join(', ').trim() : String(rawTo ?? '').trim();
   const rawReplyTo = pick(options, 'reply-to', 'reply_to');
   const reply_to = rawReplyTo !== undefined ? Number(rawReplyTo) : 0;
   const refs = resolveRefs(options);

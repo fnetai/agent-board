@@ -66,6 +66,22 @@ function parsePositiveId(raw, fieldName) {
   return id;
 }
 
+function parseRecipients(raw) {
+  if (raw === undefined || raw === null || raw === '') return [];
+  const parts = Array.isArray(raw) ? raw : [raw];
+  const seen = new Set();
+  const out = [];
+  for (const item of parts) {
+    for (const token of String(item ?? '').split(/[,\s]+/)) {
+      const clean = token.trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 function normalizeRefs(raw) {
   if (raw === undefined || raw === null || raw === '') return [];
   let items;
@@ -230,6 +246,7 @@ export async function post({ channel = 'general', from, text, to, reply_to, refs
 
   const replyToId = parsePositiveId(reply_to, 'reply_to');
   const normalizedRefs = normalizeRefs(refs);
+  const recipients = parseRecipients(to);
 
   const dir = boardDir();
   fs.mkdirSync(dir, { recursive: true });
@@ -245,7 +262,7 @@ export async function post({ channel = 'general', from, text, to, reply_to, refs
     ts: new Date().toISOString(),
     channel: ch,
     from: sender,
-    ...(to ? { to: String(to).trim() } : {}),
+    ...(recipients.length > 0 ? { to: recipients.join(', ') } : {}),
     ...(replyToId !== null ? { reply_to: replyToId } : {}),
     ...(normalizedRefs.length > 0 ? { refs: normalizedRefs } : {}),
     ...(verified ? { verified: true } : {}),
@@ -331,8 +348,13 @@ function select(all, { after, threadId, refFilter, toFilter, excluded }) {
     );
   }
 
-  // to: the messages to this reader and the ones to everyone (no `to`).
-  if (toFilter) picked = picked.filter((m) => !m.to || m.to === toFilter);
+  // to: the messages to this reader (single or comma/whitespace-separated list) and the ones to everyone (no `to`).
+  if (toFilter) {
+    picked = picked.filter((m) => {
+      const recipients = parseRecipients(m.to);
+      return recipients.length === 0 || recipients.includes(toFilter);
+    });
+  }
   // exclude_from: not the messages this name wrote, such as a reader's own.
   if (excluded) picked = picked.filter((m) => m.from !== excluded);
 
