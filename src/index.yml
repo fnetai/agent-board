@@ -47,6 +47,18 @@ $play:
     - call: read
       with: { channel: test-filters, to: carol, exclude_from: bob }
     - includes: { messages: [] }
+    # Multi-recipient `to` list (fnetai/agent-board#9): comma/whitespace-separated names each match.
+    - call: post
+      with: { channel: test-multi-to, from: alice, to: "bob, carol", text: "for bob and carol" }
+    - call: read
+      with: { channel: test-multi-to, as: bob, to: bob, exclude_from: bob }
+    - includes: { messages: [{ from: alice, to: "bob, carol", text: "for bob and carol" }] }
+    - call: read
+      with: { channel: test-multi-to, as: carol, to: carol, exclude_from: carol }
+    - includes: { messages: [{ from: alice, to: "bob, carol", text: "for bob and carol" }] }
+    - call: read
+      with: { channel: test-multi-to, as: dave, to: dave, exclude_from: dave }
+    - includes: { messages: [] }
     # Actors: a name that belongs to someone is used only with its key.
     - call: join
       with: { name: dora, kind: agent, description: "a play actor", key: dora-secret-key-1 }
