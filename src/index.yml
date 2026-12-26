@@ -59,6 +59,18 @@ $play:
     - call: read
       with: { channel: test-multi-to, as: dave, to: dave, exclude_from: dave }
     - includes: { messages: [] }
+    # Broadcast `to: "all"` reaches every reader (while exclude_from still hides the sender's own message).
+    - call: post
+      with: { channel: test-to-all, from: alice, to: "all", text: "broadcast to all" }
+    - call: read
+      with: { channel: test-to-all, as: bob, to: bob, exclude_from: bob }
+    - includes: { messages: [{ from: alice, to: "all", text: "broadcast to all" }] }
+    - call: read
+      with: { channel: test-to-all, as: carol, to: carol, exclude_from: carol }
+    - includes: { messages: [{ from: alice, to: "all", text: "broadcast to all" }] }
+    - call: read
+      with: { channel: test-to-all, as: alice, to: alice, exclude_from: alice }
+    - includes: { messages: [] }
     # Actors: a name that belongs to someone is used only with its key.
     - call: join
       with: { name: dora, kind: agent, description: "a play actor", key: dora-secret-key-1 }
