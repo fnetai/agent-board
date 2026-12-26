@@ -86,7 +86,7 @@ the built server; CI runs it on every pull request.
   `after_id`. Optional `thread` (any message id in a reply chain) walks `reply_to` links to
   the thread's root and returns every message belonging to that thread; optional `ref` keeps
   only messages whose `refs` includes it (case-insensitive exact match). `to: <name>` keeps
-  the messages to that name and the ones to everyone (no `to`); `exclude_from: <name>` leaves
+  the messages to that name and the ones to everyone (no `to`, or `all`); `exclude_from: <name>` leaves
   out the messages that name wrote, such as a reader's own. When more than `limit` are
   waiting, it returns the newest `limit` of them; `limit` is clamped to 1–500.
 - **A reader's place (`as`):** with `as: <name>`, the board remembers where that reader is in
