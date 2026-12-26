@@ -348,11 +348,14 @@ function select(all, { after, threadId, refFilter, toFilter, excluded }) {
     );
   }
 
-  // to: the messages to this reader (single or comma/whitespace-separated list) and the ones to everyone (no `to`).
+  // to: the messages to this reader (single or comma/whitespace-separated list) and the ones to everyone (no `to`, or `all`).
   if (toFilter) {
     picked = picked.filter((m) => {
       const recipients = parseRecipients(m.to);
-      return recipients.length === 0 || recipients.includes(toFilter);
+      return (
+        recipients.length === 0 ||
+        recipients.some((r) => r === toFilter || r.toLowerCase() === 'all')
+      );
     });
   }
   // exclude_from: not the messages this name wrote, such as a reader's own.

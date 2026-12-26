@@ -6,7 +6,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
-const cliEntry = path.join(repoRoot, '.workspace', 'dist', 'cli', 'esm', 'index.js');
+const cliEntryCandidates = [
+  path.join(repoRoot, '.workspace', 'bun', 'dist', 'cli', 'esm', 'index.js'),
+  path.join(repoRoot, '.workspace', 'dist', 'cli', 'esm', 'index.js'),
+];
+const cliEntry = cliEntryCandidates.find((p) => fs.existsSync(p)) || cliEntryCandidates[0];
 
 let tmpRoot;
 let boardDir;
@@ -338,6 +342,102 @@ describe('agent-board CLI subcommands', () => {
 
       const forFrank = await storeRead({ channel: 'unit-to', to: 'frank' });
       expect(forFrank.messages.map((m) => m.text)).toEqual(['broadcast-all']);
+    } finally {
+      if (prevDir === undefined) delete process.env.AGENT_BOARD_DIR;
+      else process.env.AGENT_BOARD_DIR = prevDir;
+    }
+  });
+
+  test('to: "all" broadcasts to every reader in read and wakes active listen', async () => {
+    // 1. CLI read --as sees `to: all`, `to: ALL`, and `to: "bob, all"`, while sender's own is excluded
+    for (const target of ['all', 'ALL', 'bob, all']) {
+      const p = runCli([
+        'post',
+        '--channel', 'all-ch',
+        '--from', 'alice',
+        '--to', target,
+        '--text', `msg:${target}`,
+        '--key-file', aliceKey
+      ]);
+      expect(p.code).toBe(0);
+    }
+    const forBob = runCli(['read', '--channel', 'all-ch', '--as', 'bob', '--peek']);
+    expect(forBob.code).toBe(0);
+    expect(JSON.parse(forBob.stdout).messages.map((m) => m.text)).toEqual(['msg:all', 'msg:ALL', 'msg:bob, all']);
+
+    const forCarol = runCli(['read', '--channel', 'all-ch', '--as', 'carol', '--peek']);
+    expect(forCarol.code).toBe(0);
+    expect(JSON.parse(forCarol.stdout).messages.map((m) => m.text)).toEqual(['msg:all', 'msg:ALL', 'msg:bob, all']);
+
+    const forAlice = runCli(['read', '--channel', 'all-ch', '--as', 'alice', '--exclude-from', 'alice', '--peek', '--key-file', aliceKey]);
+    expect(forAlice.code).toBe(0);
+    expect(JSON.parse(forAlice.stdout).messages).toEqual([]);
+
+    // 2. Active background `listen` wakes immediately on `post --to all`, while sender excludes self by default
+    const listener = spawn(
+      process.execPath,
+      [cliEntry, 'listen', '--channel', 'all-listen-ch', '--as', 'dave', '--timeout-ms', '5000'],
+      {
+        env: { ...process.env, AGENT_BOARD_DIR: boardDir, AGENT_BOARD_URL: url },
+        stdio: ['ignore', 'pipe', 'pipe']
+      }
+    );
+    let listenOut = '';
+    listener.stdout.on('data', (d) => { listenOut += d.toString(); });
+    const exitPromise = new Promise((resolve) => listener.once('exit', (code) => resolve(code)));
+    // Wait briefly for listener to register on the channel in `who`
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const w = runCli(['who', '--channel', 'all-listen-ch']);
+      if (w.code === 0 && JSON.parse(w.stdout).actors.some((a) => a.name === 'dave' && a.listening.includes('all-listen-ch'))) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const wakePost = runCli([
+      'post',
+      '--channel', 'all-listen-ch',
+      '--from', 'alice',
+      '--to', 'all',
+      '--text', 'wake everyone',
+      '--key-file', aliceKey
+    ]);
+    expect(wakePost.code).toBe(0);
+    const listenCode = await exitPromise;
+    expect(listenCode).toBe(0);
+    const listenParsed = JSON.parse(listenOut);
+    expect(listenParsed.timed_out).toBe(false);
+    expect(listenParsed.messages.map((m) => m.text)).toEqual(['wake everyone']);
+
+    // Sender's default `listen` excludes its own `to: all` message
+    const selfListen = runCli([
+      'listen',
+      '--channel', 'all-listen-ch',
+      '--as', 'alice',
+      '--key-file', aliceKey,
+      '--timeout-ms', '200'
+    ]);
+    expect(selfListen.code).toBe(0);
+    expect(JSON.parse(selfListen.stdout).messages).toEqual([]);
+
+    // 3. Direct store.js check: `to: ['all']`, `to: 'ALL'`, `to: 'bob, all'`, and `read --to all` excludes directed `to: 'bob'`
+    const { post: storePost, read: storeRead } = await import('../src/store.js');
+    const prevDir = process.env.AGENT_BOARD_DIR;
+    const directDir = path.join(tmpRoot, 'direct-to-all');
+    process.env.AGENT_BOARD_DIR = directDir;
+    try {
+      await storePost({ channel: 'u-all', from: 'alice', to: 'all', text: 'lower-all' });
+      await storePost({ channel: 'u-all', from: 'alice', to: 'ALL', text: 'upper-all' });
+      await storePost({ channel: 'u-all', from: 'alice', to: ['all'], text: 'array-all' });
+      await storePost({ channel: 'u-all', from: 'alice', to: 'bob, all', text: 'combo-all' });
+      await storePost({ channel: 'u-all', from: 'alice', to: 'bob', text: 'only-bob' });
+      await storePost({ channel: 'u-all', from: 'alice', text: 'no-to' });
+
+      const forEve = await storeRead({ channel: 'u-all', to: 'eve' });
+      expect(forEve.messages.map((m) => m.text)).toEqual(['lower-all', 'upper-all', 'array-all', 'combo-all', 'no-to']);
+
+      const filterAll = await storeRead({ channel: 'u-all', to: 'all' });
+      expect(filterAll.messages.map((m) => m.text)).toEqual(['lower-all', 'upper-all', 'array-all', 'combo-all', 'no-to']);
     } finally {
       if (prevDir === undefined) delete process.env.AGENT_BOARD_DIR;
       else process.env.AGENT_BOARD_DIR = prevDir;
