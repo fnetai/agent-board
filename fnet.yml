@@ -18,7 +18,7 @@ commands:
     steps:
       - fnet cli --cli-mode mcp --mcp-transport http
   play:
-    description: Play the built-in MCP verification suite
+    description: Play the built-in MCP verification suite in a throwaway board folder
     usage: frun play
     steps:
-      - fnet play
+      - bun scripts/play.js
