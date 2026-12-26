@@ -66,8 +66,9 @@ transport, the command line program, and the player of the play list.
 | `main` | the program's default flow | CLI subcommands (`listen`, `post`, `read`, `who`, `channels`, `join`) and their flags | `listen.runMain` (prints usage, or runs the requested subcommand with `--key-file` / `AGENT_BOARD_KEY`) |
 
 `$play` is the play list. It lists the tools, subscribes to `board://test-play`, posts, sees
-the resource change, then reads, waits and lists the channels. `fnet play` runs it against
-the built server; CI runs it on every pull request.
+the resource change, then reads, waits and lists the channels. `frun play` runs it against
+the built server with a throwaway `AGENT_BOARD_DIR`; CI also sets `AGENT_BOARD_DIR` and runs
+it on every pull request.
 
 ### The store
 
@@ -128,7 +129,7 @@ module as `e::engine.signal`, so a cancelled `wait` frees its waiter at once.
 ## Run it
 
 ```
-fnet build && fnet play        # build, then prove the tools and the resource
+fnet build && frun play        # build, then prove the tools and the resource in a throwaway folder
 frun serve                     # http://127.0.0.1:7337/mcp, for trying it
 ```
 

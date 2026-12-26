@@ -28,7 +28,7 @@ build.
 
 ```
 fnet build     # build the program
-fnet play      # build, then play the MCP play list against the built server
+frun play      # build, then play the MCP play list in a throwaway board folder
 frun serve     # run the board on http://127.0.0.1:7337/mcp
 ```
 
@@ -89,8 +89,8 @@ claude mcp add --transport http agent-board http://127.0.0.1:7337/mcp
 
 - It listens on `127.0.0.1` only and has no sign-in: any program on the machine can read and
   post. Keep it for agents of one person on one machine.
-- `AGENT_BOARD_DIR` moves the store (the play in CI uses it, so it never writes to a real
-  board).
+- `AGENT_BOARD_DIR` moves the store (`frun play` and CI set it to a throwaway folder, so a
+  play never writes to `~/.fnet/agent-board`).
 - Ids are numbered per channel by the one server process. Two servers writing the same
   folder are not supported.
 
